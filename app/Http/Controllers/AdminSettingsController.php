@@ -2,20 +2,24 @@
 
 namespace App\Http\Controllers;
 
+use App\Jobs\SendNewsletterCampaignBatchJob;
 use App\Models\DonationLink;
 use App\Models\HighlightLink;
+use App\Models\NewsletterCampaignRun;
 use App\Models\NewsletterContact;
 use App\Models\SiteSetting;
 use App\Models\StaffMember;
 use App\Models\SocialLink;
 use App\Models\Update;
+use App\Support\NewsletterDailyQuota;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
-use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\View\View;
 use Shuchkin\SimpleXLS;
@@ -68,7 +72,39 @@ class AdminSettingsController extends Controller
                 ->withQueryString()
             : NewsletterContact::query()->whereRaw('1 = 0')->paginate(100);
 
-        return view('admin.newsletters', compact('newsletterContacts', 'search'));
+        if (Schema::hasTable('newsletter_campaign_runs')) {
+            $newsletterCampaignRuns = NewsletterCampaignRun::query()
+                ->orderByDesc('id')
+                ->limit(20)
+                ->get();
+
+            $newsletterCampaignStats = [
+                'queued' => NewsletterCampaignRun::query()->where('status', NewsletterCampaignRun::STATUS_QUEUED)->count(),
+                'running' => NewsletterCampaignRun::query()->where('status', NewsletterCampaignRun::STATUS_RUNNING)->count(),
+                'completed' => NewsletterCampaignRun::query()
+                    ->whereIn('status', [
+                        NewsletterCampaignRun::STATUS_COMPLETED,
+                        NewsletterCampaignRun::STATUS_COMPLETED_WITH_FAILURES,
+                    ])
+                    ->count(),
+                'halted' => NewsletterCampaignRun::query()
+                    ->whereIn('status', [
+                        NewsletterCampaignRun::STATUS_HALTED,
+                        NewsletterCampaignRun::STATUS_FAILED,
+                    ])
+                    ->count(),
+            ];
+        } else {
+            $newsletterCampaignRuns = collect();
+            $newsletterCampaignStats = [
+                'queued' => 0,
+                'running' => 0,
+                'completed' => 0,
+                'halted' => 0,
+            ];
+        }
+
+        return view('admin.newsletters', compact('newsletterContacts', 'search', 'newsletterCampaignRuns', 'newsletterCampaignStats'));
     }
 
     private function buildAdminData(): array
@@ -500,6 +536,11 @@ class AdminSettingsController extends Controller
 
     public function sendNewsletterCampaign(Request $request): RedirectResponse
     {
+        $today = now()->toDateString();
+        $reservedDailyQuota = 0;
+        $campaignStoragePath = null;
+        $campaignRun = null;
+
         try {
             $validated = $request->validate([
                 'campaign_template' => ['required', Rule::in(['informational', 'fundraising'])],
@@ -514,9 +555,42 @@ class AdminSettingsController extends Controller
                 ],
             ]);
 
-            $recipients = NewsletterContact::query()->orderBy('id')->get(['id', 'name', 'email']);
+            $totalContacts = NewsletterContact::query()->count();
 
-            if ($recipients->isEmpty()) {
+            if ($totalContacts === 0) {
+                return redirect()
+                    ->route('admin.newsletters')
+                    ->with('status', 'No newsletter contacts found. Add contacts before sending an email.');
+            }
+
+            $batchSize = max(1, min(100, (int) config('mail.newsletter_send_batch_size', 10)));
+            $dailyLimit = max(1, min(100_000, (int) config('mail.newsletter_send_daily_limit', 4000)));
+            $quotaReservation = NewsletterDailyQuota::reserveQueuedForToday($today, $dailyLimit, $totalContacts);
+            $reservedDailyQuota = $quotaReservation['reserved'];
+
+            if ($reservedDailyQuota === 0) {
+                return redirect()
+                    ->route('admin.newsletters')
+                    ->with('status', "Daily send limit reached ({$dailyLimit}/{$dailyLimit}). Try again tomorrow.");
+            }
+
+            $recipientIds = NewsletterContact::query()
+                ->orderBy('id')
+                ->limit($reservedDailyQuota)
+                ->pluck('id')
+                ->map(static fn (int|string $id): int => (int) $id)
+                ->values();
+
+            $recipientsToAttempt = $recipientIds->count();
+
+            if ($recipientsToAttempt < $reservedDailyQuota) {
+                $releasedQuota = $reservedDailyQuota - $recipientsToAttempt;
+                NewsletterDailyQuota::releaseQueuedForToday($today, $releasedQuota);
+                $reservedDailyQuota = $recipientsToAttempt;
+                $quotaReservation['queued_after'] = max(0, $quotaReservation['queued_after'] - $releasedQuota);
+            }
+
+            if ($recipientsToAttempt === 0) {
                 return redirect()
                     ->route('admin.newsletters')
                     ->with('status', 'No newsletter contacts found. Add contacts before sending an email.');
@@ -572,100 +646,124 @@ class AdminSettingsController extends Controller
             if ($estimatedPayloadBytes > $maxMessageBytes) {
                 $maxMessageMb = round($maxMessageBytes / 1024 / 1024, 2);
                 $payloadMb = round($estimatedPayloadBytes / 1024 / 1024, 2);
+                NewsletterDailyQuota::releaseQueuedForToday($today, $reservedDailyQuota);
+                $reservedDailyQuota = 0;
 
                 return redirect()
                     ->route('admin.newsletters')
                     ->with('status', "Email campaign not sent. Estimated payload size {$payloadMb} MB exceeds SMTP/provider limit of {$maxMessageMb} MB. Reduce embedded image or attachments and try again.");
             }
 
-            $sent = 0;
-            $failed = 0;
-            $networkFailures = 0;
-            $senderConfigurationFailures = 0;
-            $messageSizeFailures = 0;
-            $stoppedForSenderConfiguration = false;
-            $recipientCount = $recipients->count();
-            $delayBetweenSendsMicroseconds = max(0, min(6_000_000, (int) config('mail.newsletter_send_delay_us', 750000)));
+            $campaignRunId = (string) Str::uuid();
+            $campaignStoragePath = 'newsletter-campaigns/' . $campaignRunId;
 
-            if (function_exists('set_time_limit')) {
-                @set_time_limit(0);
-            }
+            $storedAttachments = [];
 
-            foreach ($recipients->values() as $index => $recipient) {
-                try {
-                    Mail::send('emails.newsletter-campaign', [
-                        'template' => $validated['campaign_template'],
-                        'title' => $validated['campaign_title'],
-                        'body' => $validated['campaign_body'],
-                        'embeddedImage' => $embeddedImage,
-                        'recipientName' => $recipient->name,
-                    ], function ($message) use ($recipient, $validated, $attachments): void {
-                        $message->to($recipient->email, $recipient->name)
-                            ->subject($validated['campaign_title']);
+            foreach ($attachments as $attachment) {
+                $storedAttachmentPath = $campaignStoragePath . '/attachments/' . Str::uuid()->toString();
 
-                        foreach ($attachments as $attachment) {
-                            $message->attachData($attachment['data'], $attachment['name'], [
-                                'mime' => $attachment['mime'],
-                            ]);
-                        }
-                    });
-
-                    $sent++;
-                } catch (Throwable $exception) {
-                    report($exception);
-                    $failed++;
-
-                    $isSenderConfigurationFailure = $this->isMailSenderConfigurationFailure($exception);
-                    $isMessageSizeFailure = $this->isMailMessageSizeFailure($exception);
-
-                    if ($isSenderConfigurationFailure) {
-                        $senderConfigurationFailures++;
-                        $stoppedForSenderConfiguration = true;
-                    } elseif ($isMessageSizeFailure) {
-                        $messageSizeFailures++;
-                    } else {
-                        $networkFailures++;
-                    }
-
-                    if ($isSenderConfigurationFailure || $isMessageSizeFailure) {
-                        // Sender/domain auth issues are global; continuing will fail for all recipients.
-                        break;
-                    }
+                if (! Storage::put($storedAttachmentPath, (string) $attachment['data'])) {
+                    throw new \RuntimeException('Unable to stage campaign attachment for queued delivery.');
                 }
 
-                if ($index < $recipientCount - 1 && $delayBetweenSendsMicroseconds > 0) {
-                    // Keep pacing configurable to avoid provider throttling and request timeouts.
-                    usleep($delayBetweenSendsMicroseconds);
+                $storedAttachments[] = [
+                    'name' => (string) $attachment['name'],
+                    'mime' => (string) $attachment['mime'],
+                    'path' => $storedAttachmentPath,
+                ];
+            }
+
+            $storedEmbeddedImage = null;
+
+            if (is_array($embeddedImage)) {
+                $storedEmbeddedImagePath = $campaignStoragePath . '/embedded/' . Str::uuid()->toString();
+
+                if (! Storage::put($storedEmbeddedImagePath, (string) $embeddedImage['data'])) {
+                    throw new \RuntimeException('Unable to stage campaign embedded image for queued delivery.');
                 }
+
+                $storedEmbeddedImage = [
+                    'name' => (string) $embeddedImage['name'],
+                    'mime' => (string) $embeddedImage['mime'],
+                    'path' => $storedEmbeddedImagePath,
+                ];
             }
 
-            $statusMessage = "Mass email sent to {$sent} contacts.";
+            $campaignManifest = [
+                'template' => (string) $validated['campaign_template'],
+                'title' => (string) $validated['campaign_title'],
+                'body' => (string) $validated['campaign_body'],
+                'attachments' => $storedAttachments,
+                'embedded_image' => $storedEmbeddedImage,
+            ];
 
-            if ($failed > 0) {
-                $statusMessage .= " {$failed} sends failed. Check mail configuration or logs.";
+            if (! Storage::put(
+                $campaignStoragePath . '/manifest.json',
+                json_encode($campaignManifest, JSON_THROW_ON_ERROR)
+            )) {
+                throw new \RuntimeException('Unable to stage campaign manifest for queued delivery.');
             }
 
-            if ($networkFailures > 0) {
-                $statusMessage .= " {$networkFailures} failed sends were kept due to network/connectivity issues.";
+            $recipientIdBatches = $recipientIds->chunk($batchSize)->values();
+            $batchCount = $recipientIdBatches->count();
+            $jobs = [];
+
+            $campaignRun = NewsletterCampaignRun::query()->create([
+                'run_uuid' => $campaignRunId,
+                'campaign_title' => (string) $validated['campaign_title'],
+                'campaign_template' => (string) $validated['campaign_template'],
+                'status' => NewsletterCampaignRun::STATUS_QUEUED,
+                'reserved_date' => $today,
+                'queued_recipients' => $recipientsToAttempt,
+                'processed_recipients' => 0,
+                'sent_recipients' => 0,
+                'failed_recipients' => 0,
+                'batch_count' => $batchCount,
+                'processed_batches' => 0,
+                'queued_at' => now(),
+            ]);
+
+            foreach ($recipientIdBatches as $batchIndex => $recipientIdBatch) {
+                $jobs[] = new SendNewsletterCampaignBatchJob(
+                    $campaignRunId,
+                    $recipientIdBatch->all(),
+                    $batchIndex === ($batchCount - 1)
+                );
             }
 
-            if ($messageSizeFailures > 0) {
-                $statusMessage .= ' Sending stopped because the SMTP provider rejected the message size. Reduce embedded image or attachments.';
+            Bus::chain($jobs)->dispatch();
+
+            $statusMessage = "Mass email campaign queued in the background for {$recipientsToAttempt} contacts across {$batchCount} batches.";
+
+            if ($recipientsToAttempt < $totalContacts) {
+                $deferredCount = $totalContacts - $recipientsToAttempt;
+                $statusMessage .= " Daily limit capped this run at {$recipientsToAttempt} contacts. {$deferredCount} contacts were not queued.";
             }
 
-            if ($senderConfigurationFailures > 0) {
-                $statusMessage .= ' Sending stopped because the configured sender/domain is not authorized by the mail provider.';
-            }
-
-            if ($stoppedForSenderConfiguration && $sent === 0) {
-                $statusMessage .= ' Update MAIL_FROM_ADDRESS and SMTP credentials, then try again.';
-            }
+            $statusMessage .= " Daily limit reservation: {$quotaReservation['queued_after']}/{$dailyLimit}.";
+            $statusMessage .= ' Keep a queue worker running to process sends (php artisan queue:work).';
 
             return redirect()
                 ->route('admin.newsletters')
                 ->with('status', $statusMessage);
         } catch (Throwable $exception) {
             report($exception);
+
+            if ($reservedDailyQuota > 0) {
+                NewsletterDailyQuota::releaseQueuedForToday($today, $reservedDailyQuota);
+            }
+
+            if (is_string($campaignStoragePath) && $campaignStoragePath !== '') {
+                Storage::deleteDirectory($campaignStoragePath);
+            }
+
+            if ($campaignRun instanceof NewsletterCampaignRun) {
+                $campaignRun->update([
+                    'status' => NewsletterCampaignRun::STATUS_FAILED,
+                    'error_message' => substr(trim((string) $exception->getMessage()), 0, 1000),
+                    'completed_at' => now(),
+                ]);
+            }
 
             $statusMessage = 'Email campaign could not be sent due to a server issue.';
 

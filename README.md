@@ -61,6 +61,9 @@ To ensure local design and feature work never affects production services:
 - Use local-only endpoints for `APP_URL`, `DB_HOST`, `REDIS_HOST`, and `MAIL_HOST`.
 - The app includes a local safety guard (`LOCAL_SAFETY_CHECK=true`) that blocks startup if those values look non-local.
 - Configure Mailtrap credentials for local email delivery (`MAIL_MAILER=mailtrap`, `MAILTRAP_HOST`, `MAILTRAP_PORT`, `MAILTRAP_USERNAME`, `MAILTRAP_PASSWORD`).
+- Newsletter sends are rate-limited with `NEWSLETTER_SEND_BATCH_SIZE`, `NEWSLETTER_SEND_BATCH_DELAY_US`, and `NEWSLETTER_SEND_DAILY_LIMIT` (defaults: 10, 2000000, and 4000).
+- Newsletter campaigns are queued in the background. Keep a queue worker running (`php artisan queue:work`) so queued sends are processed.
+- The Newsletter admin page includes a "Campaign Queue Status" panel with queued/running/completed/halted run history and send progress.
 - Never run deployment or production sync commands from this project directory unless intended.
 
 If you intentionally need a remote endpoint during local debugging, set `LOCAL_SAFETY_CHECK=false` temporarily in `.env`.

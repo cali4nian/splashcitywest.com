@@ -7,7 +7,10 @@ $defaultFromAddress = $appHost === 'localhost'
 
 return [
 
+    'newsletter_send_batch_size' => (int) env('NEWSLETTER_SEND_BATCH_SIZE', 10),
+    'newsletter_send_batch_delay_us' => (int) env('NEWSLETTER_SEND_BATCH_DELAY_US', 2000000),
     'newsletter_send_delay_us' => (int) env('NEWSLETTER_SEND_DELAY_US', 750000),
+    'newsletter_send_daily_limit' => (int) env('NEWSLETTER_SEND_DAILY_LIMIT', 4000),
 
     /*
     |--------------------------------------------------------------------------

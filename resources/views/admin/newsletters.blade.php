@@ -125,7 +125,7 @@
                 <span>
                     <h4 class="text-lg font-semibold text-slate-900">Send Mass Email</h4>
                     <p class="mt-2 text-sm text-slate-600">
-                        Send one message to all saved newsletter contacts with a shared title, body content, and optional attachments.
+                        Send one message to saved newsletter contacts with a shared title, body content, and optional attachments. Sends are queued in the background, processed in batches, and protected by a daily send cap.
                     </p>
                 </span>
                 <span class="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold uppercase tracking-[0.12em] text-slate-600" data-collapse-label>
@@ -177,6 +177,115 @@
                     <x-primary-button>Send To All Contacts</x-primary-button>
                 </div>
             </form>
+            </div>
+        </section>
+
+        <section class="mt-8 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm" data-collapsible-section="campaign-status">
+            <button
+                type="button"
+                class="flex w-full items-center justify-between gap-4 text-left"
+                data-collapse-toggle="campaign-status"
+                aria-expanded="false"
+                aria-controls="newsletter-section-campaign-status"
+            >
+                <span>
+                    <h4 class="text-lg font-semibold text-slate-900">Campaign Queue Status</h4>
+                    <p class="mt-2 text-sm text-slate-600">
+                        Track queued, running, completed, and halted mass-email campaigns.
+                    </p>
+                </span>
+                <span class="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold uppercase tracking-[0.12em] text-slate-600" data-collapse-label>
+                    Show
+                </span>
+            </button>
+
+            <div id="newsletter-section-campaign-status" class="mt-5 hidden" data-collapse-content>
+                <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <div class="rounded-xl border border-slate-200 bg-slate-50 p-4">
+                        <p class="text-xs font-semibold uppercase tracking-[0.12em] text-slate-500">Queued</p>
+                        <p class="mt-2 text-2xl font-bold text-slate-900">{{ number_format($newsletterCampaignStats['queued']) }}</p>
+                    </div>
+                    <div class="rounded-xl border border-cyan-200 bg-cyan-50 p-4">
+                        <p class="text-xs font-semibold uppercase tracking-[0.12em] text-cyan-700">Running</p>
+                        <p class="mt-2 text-2xl font-bold text-cyan-900">{{ number_format($newsletterCampaignStats['running']) }}</p>
+                    </div>
+                    <div class="rounded-xl border border-emerald-200 bg-emerald-50 p-4">
+                        <p class="text-xs font-semibold uppercase tracking-[0.12em] text-emerald-700">Completed</p>
+                        <p class="mt-2 text-2xl font-bold text-emerald-900">{{ number_format($newsletterCampaignStats['completed']) }}</p>
+                    </div>
+                    <div class="rounded-xl border border-amber-200 bg-amber-50 p-4">
+                        <p class="text-xs font-semibold uppercase tracking-[0.12em] text-amber-700">Halted / Failed</p>
+                        <p class="mt-2 text-2xl font-bold text-amber-900">{{ number_format($newsletterCampaignStats['halted']) }}</p>
+                    </div>
+                </div>
+
+                <div class="mt-5 overflow-x-auto rounded-xl border border-slate-200">
+                    @if ($newsletterCampaignRuns->isEmpty())
+                        <p class="bg-slate-50 px-4 py-3 text-sm text-slate-600">
+                            No campaign runs yet. Queue your first mass email to start tracking status.
+                        </p>
+                    @else
+                        <table class="min-w-full divide-y divide-slate-200 text-sm">
+                            <thead class="bg-slate-50">
+                                <tr>
+                                    <th scope="col" class="px-4 py-3 text-left font-semibold uppercase tracking-[0.08em] text-slate-600">Run</th>
+                                    <th scope="col" class="px-4 py-3 text-left font-semibold uppercase tracking-[0.08em] text-slate-600">Campaign</th>
+                                    <th scope="col" class="px-4 py-3 text-left font-semibold uppercase tracking-[0.08em] text-slate-600">Status</th>
+                                    <th scope="col" class="px-4 py-3 text-left font-semibold uppercase tracking-[0.08em] text-slate-600">Recipients</th>
+                                    <th scope="col" class="px-4 py-3 text-left font-semibold uppercase tracking-[0.08em] text-slate-600">Batches</th>
+                                    <th scope="col" class="px-4 py-3 text-left font-semibold uppercase tracking-[0.08em] text-slate-600">Queued</th>
+                                    <th scope="col" class="px-4 py-3 text-left font-semibold uppercase tracking-[0.08em] text-slate-600">Completed</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-200 bg-white">
+                                @foreach ($newsletterCampaignRuns as $campaignRun)
+                                    @php
+                                        $statusClasses = match ($campaignRun->status) {
+                                            'queued' => 'border-slate-200 bg-slate-100 text-slate-700',
+                                            'running' => 'border-cyan-200 bg-cyan-100 text-cyan-800',
+                                            'completed' => 'border-emerald-200 bg-emerald-100 text-emerald-800',
+                                            'completed_with_failures' => 'border-amber-200 bg-amber-100 text-amber-800',
+                                            'halted', 'failed' => 'border-rose-200 bg-rose-100 text-rose-800',
+                                            default => 'border-slate-200 bg-slate-100 text-slate-700',
+                                        };
+                                    @endphp
+                                    <tr>
+                                        <td class="px-4 py-3 align-top font-mono text-xs text-slate-600">
+                                            {{ strtoupper(substr($campaignRun->run_uuid, 0, 8)) }}
+                                        </td>
+                                        <td class="px-4 py-3 align-top">
+                                            <p class="font-semibold text-slate-900">{{ $campaignRun->campaign_title }}</p>
+                                            <p class="mt-1 text-xs text-slate-500">{{ ucwords(str_replace('_', ' ', $campaignRun->campaign_template)) }}</p>
+                                        </td>
+                                        <td class="px-4 py-3 align-top">
+                                            <span class="inline-flex rounded-full border px-3 py-1 text-xs font-semibold uppercase tracking-[0.08em] {{ $statusClasses }}">
+                                                {{ str_replace('_', ' ', $campaignRun->status) }}
+                                            </span>
+                                            @if ($campaignRun->halted_reason)
+                                                <p class="mt-2 text-xs text-rose-700">{{ $campaignRun->halted_reason }}</p>
+                                            @endif
+                                        </td>
+                                        <td class="px-4 py-3 align-top text-slate-700">
+                                            <p>Sent {{ number_format($campaignRun->sent_recipients) }} / {{ number_format($campaignRun->queued_recipients) }}</p>
+                                            <p class="mt-1 text-xs text-slate-500">
+                                                Failed {{ number_format($campaignRun->failed_recipients) }}
+                                            </p>
+                                        </td>
+                                        <td class="px-4 py-3 align-top text-slate-700">
+                                            {{ number_format($campaignRun->processed_batches) }} / {{ number_format($campaignRun->batch_count) }}
+                                        </td>
+                                        <td class="px-4 py-3 align-top text-xs text-slate-600">
+                                            {{ optional($campaignRun->queued_at)->format('M d, Y g:i A') ?? '—' }}
+                                        </td>
+                                        <td class="px-4 py-3 align-top text-xs text-slate-600">
+                                            {{ optional($campaignRun->completed_at)->format('M d, Y g:i A') ?? '—' }}
+                                        </td>
+                                    </tr>
+                                @endforeach
+                            </tbody>
+                        </table>
+                    @endif
+                </div>
             </div>
         </section>
 
@@ -324,6 +433,7 @@
                 'import-contacts': false,
                 'add-contact': false,
                 'send-mass-email': false,
+                'campaign-status': false,
                 'saved-contacts': false,
             };
 
