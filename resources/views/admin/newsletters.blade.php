@@ -173,8 +173,16 @@
                     <p class="mt-2 text-xs text-slate-500">Accepted files include PDF, CSV, images (JPG, PNG, GIF, WEBP, HEIC, HEIF, AVIF, BMP), and Office docs (max 10 MB each, up to 8 files). Keep total campaign payload under your SMTP provider message-size cap.</p>
                 </div>
 
-                <div class="sm:col-span-2">
-                    <x-primary-button>Send To All Contacts</x-primary-button>
+                <div class="sm:col-span-2 grid gap-3 lg:grid-cols-[minmax(0,1fr)_auto_auto] lg:items-end">
+                    <div>
+                        <x-input-label for="test_email" :value="__('Test Email (Manual, Optional)')" />
+                        <x-text-input id="test_email" name="test_email" type="email" class="mt-1 block w-full" :value="old('test_email')" placeholder="coach@example.com" />
+                        <x-input-error class="mt-2" :messages="$errors->get('test_email')" />
+                        <p class="mt-2 text-xs text-slate-500">Used only when sending a single test email.</p>
+                    </div>
+
+                    <x-primary-button class="justify-center">Send To All Contacts</x-primary-button>
+                    <x-secondary-button type="submit" formmethod="POST" formaction="{{ route('admin.newsletters.send-test') }}" class="justify-center">Send Test Email</x-secondary-button>
                 </div>
             </form>
             </div>

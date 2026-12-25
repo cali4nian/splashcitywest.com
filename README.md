@@ -63,6 +63,7 @@ To ensure local design and feature work never affects production services:
 - Configure Mailtrap credentials for local email delivery (`MAIL_MAILER=mailtrap`, `MAILTRAP_HOST`, `MAILTRAP_PORT`, `MAILTRAP_USERNAME`, `MAILTRAP_PASSWORD`).
 - Newsletter sends are rate-limited with `NEWSLETTER_SEND_BATCH_SIZE`, `NEWSLETTER_SEND_BATCH_DELAY_US`, and `NEWSLETTER_SEND_DAILY_LIMIT` (defaults: 10, 2000000, and 4000).
 - Newsletter campaigns are queued in the background. Keep a queue worker running (`php artisan queue:work`) so queued sends are processed.
+- The Newsletter admin "Send Mass Email" panel includes a manual "Send Test Email" action for one-off preview sends to any email address.
 - The Newsletter admin page includes a "Campaign Queue Status" panel with queued/running/completed/halted run history and send progress.
 - Never run deployment or production sync commands from this project directory unless intended.
 

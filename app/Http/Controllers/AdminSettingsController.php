@@ -17,6 +17,7 @@ use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -542,18 +543,7 @@ class AdminSettingsController extends Controller
         $campaignRun = null;
 
         try {
-            $validated = $request->validate([
-                'campaign_template' => ['required', Rule::in(['informational', 'fundraising'])],
-                'campaign_title' => ['required', 'string', 'max:150'],
-                'campaign_body' => ['required', 'string', 'max:10000'],
-                'campaign_embedded_image' => ['nullable', 'file', 'max:10240', 'mimes:jpg,jpeg,png,gif,webp,bmp,avif'],
-                'campaign_attachments' => ['nullable', 'array', 'max:8'],
-                'campaign_attachments.*' => [
-                    'file',
-                    'max:10240',
-                    'mimes:pdf,txt,csv,jpg,jpeg,png,gif,webp,bmp,avif,heic,heif,doc,docx,xls,xlsx,ppt,pptx,zip',
-                ],
-            ]);
+            $validated = $request->validate($this->newsletterCampaignValidationRules());
 
             $totalContacts = NewsletterContact::query()->count();
 
@@ -596,44 +586,8 @@ class AdminSettingsController extends Controller
                     ->with('status', 'No newsletter contacts found. Add contacts before sending an email.');
             }
 
-            $attachments = collect($request->file('campaign_attachments', []))
-                ->map(static function (UploadedFile $file): array {
-                    return [
-                        'name' => $file->getClientOriginalName(),
-                        'mime' => $file->getMimeType() ?: 'application/octet-stream',
-                        'data' => (string) file_get_contents($file->getRealPath()),
-                    ];
-                })
-                ->filter(static fn (array $attachment): bool => $attachment['data'] !== '')
-                ->values()
-                ->all();
-
-            $embeddedImageUpload = $request->file('campaign_embedded_image');
-            $embeddedImage = null;
-
-            if ($embeddedImageUpload instanceof UploadedFile) {
-                $embeddedImageData = (string) file_get_contents($embeddedImageUpload->getRealPath());
-                $embeddedImageMime = $embeddedImageUpload->getMimeType() ?: 'application/octet-stream';
-
-                if ($embeddedImageData !== '') {
-                    $embeddedImageAutoShrinkThresholdBytes = 5 * 1024 * 1024;
-
-                    if (strlen($embeddedImageData) > $embeddedImageAutoShrinkThresholdBytes) {
-                        $shrunkenImage = $this->shrinkImageBinaryToMaxBytes($embeddedImageData, $embeddedImageAutoShrinkThresholdBytes);
-
-                        if ($shrunkenImage !== null) {
-                            $embeddedImageData = $shrunkenImage['data'];
-                            $embeddedImageMime = $shrunkenImage['mime'];
-                        }
-                    }
-
-                    $embeddedImage = [
-                        'name' => $embeddedImageUpload->getClientOriginalName() ?: 'newsletter-image',
-                        'mime' => $embeddedImageMime,
-                        'data' => $embeddedImageData,
-                    ];
-                }
-            }
+            $attachments = $this->extractNewsletterAttachments($request);
+            $embeddedImage = $this->extractNewsletterEmbeddedImage($request->file('campaign_embedded_image'));
 
             $maxMessageBytes = max(1_000_000, (int) config('mail.newsletter_max_message_bytes', 4_800_000));
             $estimatedPayloadBytes = $this->estimateNewsletterPayloadBytes(
@@ -773,6 +727,74 @@ class AdminSettingsController extends Controller
                 $statusMessage = 'Email campaign could not be sent because the SMTP provider rejected the message size. Reduce embedded image or attachments and try again.';
             } elseif ($this->isNetworkConnectivityFailure($exception)) {
                 $statusMessage = 'Email campaign could not be sent due to SMTP/network connectivity issues. Check MAIL_HOST, MAIL_PORT, firewall, and internet access.';
+            } else {
+                $exceptionMessage = trim((string) $exception->getMessage());
+
+                if ($exceptionMessage !== '') {
+                    $statusMessage .= ' Error: ' . $exceptionMessage;
+                }
+            }
+
+            return redirect()
+                ->route('admin.newsletters')
+                ->with('status', $statusMessage);
+        }
+    }
+
+    public function sendNewsletterTestEmail(Request $request): RedirectResponse
+    {
+        try {
+            $validated = $request->validate(array_merge(
+                $this->newsletterCampaignValidationRules(),
+                [
+                    'test_email' => ['required', 'email', 'max:255'],
+                ]
+            ));
+
+            $testEmail = strtolower((string) $validated['test_email']);
+            $attachments = $this->extractNewsletterAttachments($request);
+            $embeddedImage = $this->extractNewsletterEmbeddedImage($request->file('campaign_embedded_image'));
+            $maxMessageBytes = max(1_000_000, (int) config('mail.newsletter_max_message_bytes', 4_800_000));
+            $estimatedPayloadBytes = $this->estimateNewsletterPayloadBytes(
+                (string) $validated['campaign_title'],
+                (string) $validated['campaign_body'],
+                $attachments,
+                $embeddedImage
+            );
+
+            if ($estimatedPayloadBytes > $maxMessageBytes) {
+                $maxMessageMb = round($maxMessageBytes / 1024 / 1024, 2);
+                $payloadMb = round($estimatedPayloadBytes / 1024 / 1024, 2);
+
+                return redirect()
+                    ->route('admin.newsletters')
+                    ->with('status', "Test email not sent. Estimated payload size {$payloadMb} MB exceeds SMTP/provider limit of {$maxMessageMb} MB. Reduce embedded image or attachments and try again.");
+            }
+
+            $this->sendNewsletterEmail(
+                (string) $validated['campaign_template'],
+                (string) $validated['campaign_title'],
+                (string) $validated['campaign_body'],
+                $testEmail,
+                'Test Recipient',
+                $attachments,
+                $embeddedImage
+            );
+
+            return redirect()
+                ->route('admin.newsletters')
+                ->with('status', "Test email sent to {$testEmail}.");
+        } catch (Throwable $exception) {
+            report($exception);
+
+            $statusMessage = 'Test email could not be sent due to a server issue.';
+
+            if ($this->isMailSenderConfigurationFailure($exception)) {
+                $statusMessage = 'Test email could not be sent because SMTP sender authentication failed. Verify MAIL_USERNAME, MAIL_PASSWORD, and MAIL_FROM_ADDRESS.';
+            } elseif ($this->isMailMessageSizeFailure($exception)) {
+                $statusMessage = 'Test email could not be sent because the SMTP provider rejected the message size. Reduce embedded image or attachments and try again.';
+            } elseif ($this->isNetworkConnectivityFailure($exception)) {
+                $statusMessage = 'Test email could not be sent due to SMTP/network connectivity issues. Check MAIL_HOST, MAIL_PORT, firewall, and internet access.';
             } else {
                 $exceptionMessage = trim((string) $exception->getMessage());
 
@@ -1183,6 +1205,105 @@ class AdminSettingsController extends Controller
     private function isAssocArray(array $array): bool
     {
         return array_keys($array) !== range(0, count($array) - 1);
+    }
+
+    private function newsletterCampaignValidationRules(): array
+    {
+        return [
+            'campaign_template' => ['required', Rule::in(['informational', 'fundraising'])],
+            'campaign_title' => ['required', 'string', 'max:150'],
+            'campaign_body' => ['required', 'string', 'max:10000'],
+            'campaign_embedded_image' => ['nullable', 'file', 'max:10240', 'mimes:jpg,jpeg,png,gif,webp,bmp,avif'],
+            'campaign_attachments' => ['nullable', 'array', 'max:8'],
+            'campaign_attachments.*' => [
+                'file',
+                'max:10240',
+                'mimes:pdf,txt,csv,jpg,jpeg,png,gif,webp,bmp,avif,heic,heif,doc,docx,xls,xlsx,ppt,pptx,zip',
+            ],
+        ];
+    }
+
+    /**
+     * @return array<int, array{name:string,mime:string,data:string}>
+     */
+    private function extractNewsletterAttachments(Request $request): array
+    {
+        return collect($request->file('campaign_attachments', []))
+            ->map(static function (UploadedFile $file): array {
+                return [
+                    'name' => $file->getClientOriginalName(),
+                    'mime' => $file->getMimeType() ?: 'application/octet-stream',
+                    'data' => (string) file_get_contents($file->getRealPath()),
+                ];
+            })
+            ->filter(static fn (array $attachment): bool => $attachment['data'] !== '')
+            ->values()
+            ->all();
+    }
+
+    /**
+     * @return array{name:string,mime:string,data:string}|null
+     */
+    private function extractNewsletterEmbeddedImage(?UploadedFile $embeddedImageUpload): ?array
+    {
+        if (! $embeddedImageUpload instanceof UploadedFile) {
+            return null;
+        }
+
+        $embeddedImageData = (string) file_get_contents($embeddedImageUpload->getRealPath());
+        $embeddedImageMime = $embeddedImageUpload->getMimeType() ?: 'application/octet-stream';
+
+        if ($embeddedImageData === '') {
+            return null;
+        }
+
+        $embeddedImageAutoShrinkThresholdBytes = 5 * 1024 * 1024;
+
+        if (strlen($embeddedImageData) > $embeddedImageAutoShrinkThresholdBytes) {
+            $shrunkenImage = $this->shrinkImageBinaryToMaxBytes($embeddedImageData, $embeddedImageAutoShrinkThresholdBytes);
+
+            if ($shrunkenImage !== null) {
+                $embeddedImageData = $shrunkenImage['data'];
+                $embeddedImageMime = $shrunkenImage['mime'];
+            }
+        }
+
+        return [
+            'name' => $embeddedImageUpload->getClientOriginalName() ?: 'newsletter-image',
+            'mime' => $embeddedImageMime,
+            'data' => $embeddedImageData,
+        ];
+    }
+
+    /**
+     * @param array<int, array{name:string,mime:string,data:string}> $attachments
+     * @param array{name:string,mime:string,data:string}|null $embeddedImage
+     */
+    private function sendNewsletterEmail(
+        string $template,
+        string $title,
+        string $body,
+        string $recipientEmail,
+        string $recipientName,
+        array $attachments,
+        ?array $embeddedImage
+    ): void {
+        Mail::send('emails.newsletter-campaign', [
+            'template' => $template,
+            'title' => $title,
+            'body' => $body,
+            'embeddedImage' => $embeddedImage,
+            'recipientName' => $recipientName,
+        ], function ($message) use ($recipientEmail, $recipientName, $title, $attachments): void {
+            $message->to($recipientEmail, $recipientName)
+                ->subject($title);
+
+            foreach ($attachments as $attachment) {
+                $message->attachData($attachment['data'], $attachment['name'], [
+                    'mime' => $attachment['mime'],
+                ]);
+            }
+        });
     }
 
     private function getNewsletterDeliverabilityFailureReason(string $email, bool &$inconclusive = false): ?string

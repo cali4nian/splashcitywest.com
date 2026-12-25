@@ -38,6 +38,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::delete('/admin/staff/{staffMember}', [AdminSettingsController::class, 'destroyStaffMember'])->name('admin.staff.destroy');
     Route::post('/admin/newsletters', [AdminSettingsController::class, 'storeNewsletterContact'])->name('admin.newsletters.store');
     Route::post('/admin/newsletters/send', [AdminSettingsController::class, 'sendNewsletterCampaign'])->name('admin.newsletters.send');
+    Route::post('/admin/newsletters/send-test', [AdminSettingsController::class, 'sendNewsletterTestEmail'])->name('admin.newsletters.send-test');
     Route::post('/admin/newsletters/test-deliverability', [AdminSettingsController::class, 'testNewsletterContactDeliverability'])->name('admin.newsletters.test-deliverability');
     Route::post('/admin/newsletters/delete-all', [AdminSettingsController::class, 'destroyAllNewsletterContacts'])->name('admin.newsletters.destroy-all');
     Route::put('/admin/newsletters/{newsletterContact}', [AdminSettingsController::class, 'updateNewsletterContact'])->name('admin.newsletters.update');
