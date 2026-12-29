@@ -92,6 +92,7 @@ class SendNewsletterCampaignBatchJob implements ShouldQueue
             $recipientCount = $recipients->count();
             $missingRecipientCount = max(0, count($this->recipientIds) - $recipientCount);
             $successfulSends = 0;
+            $successfulRecipientIds = [];
             $failedSends = $missingRecipientCount;
             $haltCampaign = false;
             $haltReason = null;
@@ -116,6 +117,7 @@ class SendNewsletterCampaignBatchJob implements ShouldQueue
                     });
 
                     $successfulSends++;
+                    $successfulRecipientIds[] = (int) $recipient->id;
                 } catch (Throwable $exception) {
                     report($exception);
                     $failedSends++;
@@ -147,6 +149,9 @@ class SendNewsletterCampaignBatchJob implements ShouldQueue
             }
 
             if ($successfulSends > 0) {
+                NewsletterContact::query()
+                    ->whereIn('id', $successfulRecipientIds)
+                    ->increment('sent_emails_count');
                 NewsletterDailyQuota::incrementSentToday(now()->toDateString(), $successfulSends);
             }
 

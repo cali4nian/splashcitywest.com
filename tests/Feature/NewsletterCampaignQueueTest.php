@@ -48,6 +48,56 @@ test('newsletter campaign send is queued in batches', function () {
     ]);
 });
 
+test('newsletter campaign can target a random number of contacts', function () {
+    Storage::fake('local');
+    Bus::fake();
+    $csrfToken = 'test-token';
+
+    $user = User::factory()->create();
+
+    NewsletterContact::query()->create([
+        'name' => 'First Contact',
+        'email' => 'first-random@example.com',
+    ]);
+
+    NewsletterContact::query()->create([
+        'name' => 'Second Contact',
+        'email' => 'second-random@example.com',
+    ]);
+
+    NewsletterContact::query()->create([
+        'name' => 'Third Contact',
+        'email' => 'third-random@example.com',
+    ]);
+
+    config()->set('mail.newsletter_send_batch_size', 10);
+    config()->set('mail.newsletter_send_daily_limit', 4000);
+
+    $response = $this->actingAs($user)
+        ->withSession(['_token' => $csrfToken])
+        ->post(route('admin.newsletters.send'), [
+            '_token' => $csrfToken,
+            'campaign_template' => 'informational',
+            'campaign_title' => 'Weekly Update',
+            'campaign_body' => 'Hello team',
+            'campaign_random_recipient_count' => 2,
+        ]);
+
+    $response
+        ->assertRedirect(route('admin.newsletters', absolute: false))
+        ->assertSessionHas('status', fn (string $status): bool => str_contains($status, 'Random recipient mode selected 2 contacts.'));
+
+    $campaignRun = NewsletterCampaignRun::query()->first();
+
+    expect($campaignRun)->not()->toBeNull();
+    expect($campaignRun?->queued_recipients)->toBe(2);
+    expect($campaignRun?->batch_count)->toBe(1);
+
+    Bus::assertChained([
+        SendNewsletterCampaignBatchJob::class,
+    ]);
+});
+
 test('newsletter campaigns status panel shows recent run', function () {
     $user = User::factory()->create();
 
@@ -154,4 +204,56 @@ test('newsletter test email sends to manually entered email', function () {
 
     expect(NewsletterCampaignRun::query()->count())->toBe(0);
     Bus::assertNothingDispatched();
+});
+
+test('newsletter campaign batch increments sent email count per recipient', function () {
+    Storage::fake('local');
+    Mail::fake();
+
+    config()->set('mail.newsletter_send_delay_us', 0);
+    config()->set('mail.newsletter_send_batch_delay_us', 0);
+
+    $selectedRecipient = NewsletterContact::query()->create([
+        'name' => 'Selected Contact',
+        'email' => 'selected@example.com',
+    ]);
+
+    $otherRecipient = NewsletterContact::query()->create([
+        'name' => 'Other Contact',
+        'email' => 'other@example.com',
+    ]);
+
+    $campaignRun = NewsletterCampaignRun::query()->create([
+        'run_uuid' => 'a4d95ae6-a552-4c95-84e4-f31b7b0558ea',
+        'campaign_title' => 'Increment Count Campaign',
+        'campaign_template' => 'informational',
+        'status' => NewsletterCampaignRun::STATUS_QUEUED,
+        'reserved_date' => now()->toDateString(),
+        'queued_recipients' => 1,
+        'processed_recipients' => 0,
+        'sent_recipients' => 0,
+        'failed_recipients' => 0,
+        'batch_count' => 1,
+        'processed_batches' => 0,
+        'queued_at' => now(),
+    ]);
+
+    Storage::put('newsletter-campaigns/' . $campaignRun->run_uuid . '/manifest.json', json_encode([
+        'template' => 'informational',
+        'title' => 'Increment Count Campaign',
+        'body' => 'Testing recipient counters.',
+        'attachments' => [],
+        'embedded_image' => null,
+    ], JSON_THROW_ON_ERROR));
+
+    $job = new SendNewsletterCampaignBatchJob(
+        $campaignRun->run_uuid,
+        [$selectedRecipient->id],
+        true
+    );
+
+    $job->handle();
+
+    expect((int) $selectedRecipient->fresh()->sent_emails_count)->toBe(1);
+    expect((int) $otherRecipient->fresh()->sent_emails_count)->toBe(0);
 });

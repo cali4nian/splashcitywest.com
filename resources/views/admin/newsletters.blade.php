@@ -159,6 +159,22 @@
                 </div>
 
                 <div class="sm:col-span-2">
+                    <x-input-label for="campaign_random_recipient_count" :value="__('Random Recipients To Send (Optional)')" />
+                    <x-text-input
+                        id="campaign_random_recipient_count"
+                        name="campaign_random_recipient_count"
+                        type="number"
+                        min="1"
+                        max="100000"
+                        class="mt-1 block w-full"
+                        :value="old('campaign_random_recipient_count')"
+                        placeholder="Leave blank to send to all contacts"
+                    />
+                    <x-input-error class="mt-2" :messages="$errors->get('campaign_random_recipient_count')" />
+                    <p class="mt-2 text-xs text-slate-500">When set, the campaign is queued for a random set of contacts up to this number.</p>
+                </div>
+
+                <div class="sm:col-span-2">
                     <x-input-label for="campaign_embedded_image" :value="__('Embedded Image (Optional, In Email Body)')" />
                     <input id="campaign_embedded_image" name="campaign_embedded_image" type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/bmp,image/avif" class="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm shadow-sm focus:border-slate-500 focus:outline-none focus:ring-slate-500" />
                     <x-input-error class="mt-2" :messages="$errors->get('campaign_embedded_image')" />
@@ -181,7 +197,7 @@
                         <p class="mt-2 text-xs text-slate-500">Used only when sending a single test email.</p>
                     </div>
 
-                    <x-primary-button class="justify-center">Send To All Contacts</x-primary-button>
+                    <x-primary-button class="justify-center">Send Campaign</x-primary-button>
                     <x-secondary-button type="submit" formmethod="POST" formaction="{{ route('admin.newsletters.send-test') }}" class="justify-center">Send Test Email</x-secondary-button>
                 </div>
             </form>
@@ -377,6 +393,7 @@
                             <tr>
                                 <th scope="col" class="px-4 py-3 text-left font-semibold uppercase tracking-[0.08em] text-slate-600">Name</th>
                                 <th scope="col" class="px-4 py-3 text-left font-semibold uppercase tracking-[0.08em] text-slate-600">Email</th>
+                                <th scope="col" class="px-4 py-3 text-left font-semibold uppercase tracking-[0.08em] text-slate-600">Sent Emails</th>
                                 <th scope="col" class="px-4 py-3 text-left font-semibold uppercase tracking-[0.08em] text-slate-600">Actions</th>
                             </tr>
                         </thead>
@@ -404,6 +421,9 @@
                                             class="block w-full rounded-md border-slate-300 text-sm shadow-sm focus:border-slate-500 focus:ring-slate-500"
                                             required
                                         />
+                                    </td>
+                                    <td class="px-4 py-3 align-top text-slate-700">
+                                        {{ number_format((int) ($newsletterContact->sent_emails_count ?? 0)) }}
                                     </td>
                                     <td class="px-4 py-3 align-top">
                                         <div class="flex flex-wrap items-center gap-2">

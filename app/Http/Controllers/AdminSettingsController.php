@@ -555,7 +555,14 @@ class AdminSettingsController extends Controller
 
             $batchSize = max(1, min(100, (int) config('mail.newsletter_send_batch_size', 10)));
             $dailyLimit = max(1, min(100_000, (int) config('mail.newsletter_send_daily_limit', 4000)));
-            $quotaReservation = NewsletterDailyQuota::reserveQueuedForToday($today, $dailyLimit, $totalContacts);
+            $randomRecipientTarget = isset($validated['campaign_random_recipient_count'])
+                ? (int) $validated['campaign_random_recipient_count']
+                : null;
+            $isRandomRecipientSelection = $randomRecipientTarget !== null;
+            $requestedRecipients = $isRandomRecipientSelection
+                ? min($totalContacts, max(1, $randomRecipientTarget))
+                : $totalContacts;
+            $quotaReservation = NewsletterDailyQuota::reserveQueuedForToday($today, $dailyLimit, $requestedRecipients);
             $reservedDailyQuota = $quotaReservation['reserved'];
 
             if ($reservedDailyQuota === 0) {
@@ -564,8 +571,15 @@ class AdminSettingsController extends Controller
                     ->with('status', "Daily send limit reached ({$dailyLimit}/{$dailyLimit}). Try again tomorrow.");
             }
 
-            $recipientIds = NewsletterContact::query()
-                ->orderBy('id')
+            $recipientIdsQuery = NewsletterContact::query();
+
+            if ($isRandomRecipientSelection) {
+                $recipientIdsQuery->inRandomOrder();
+            } else {
+                $recipientIdsQuery->orderBy('id');
+            }
+
+            $recipientIds = $recipientIdsQuery
                 ->limit($reservedDailyQuota)
                 ->pluck('id')
                 ->map(static fn (int|string $id): int => (int) $id)
@@ -689,7 +703,14 @@ class AdminSettingsController extends Controller
 
             $statusMessage = "Mass email campaign queued in the background for {$recipientsToAttempt} contacts across {$batchCount} batches.";
 
-            if ($recipientsToAttempt < $totalContacts) {
+            if ($isRandomRecipientSelection) {
+                if ($recipientsToAttempt < $requestedRecipients) {
+                    $deferredCount = $requestedRecipients - $recipientsToAttempt;
+                    $statusMessage .= " Random recipient mode requested {$requestedRecipients} contacts, but daily limit capped this run at {$recipientsToAttempt}. {$deferredCount} requested contacts were not queued.";
+                } else {
+                    $statusMessage .= " Random recipient mode selected {$recipientsToAttempt} contacts.";
+                }
+            } elseif ($recipientsToAttempt < $totalContacts) {
                 $deferredCount = $totalContacts - $recipientsToAttempt;
                 $statusMessage .= " Daily limit capped this run at {$recipientsToAttempt} contacts. {$deferredCount} contacts were not queued.";
             }
@@ -1213,6 +1234,7 @@ class AdminSettingsController extends Controller
             'campaign_template' => ['required', Rule::in(['informational', 'fundraising'])],
             'campaign_title' => ['required', 'string', 'max:150'],
             'campaign_body' => ['required', 'string', 'max:10000'],
+            'campaign_random_recipient_count' => ['nullable', 'integer', 'min:1', 'max:100000'],
             'campaign_embedded_image' => ['nullable', 'file', 'max:10240', 'mimes:jpg,jpeg,png,gif,webp,bmp,avif'],
             'campaign_attachments' => ['nullable', 'array', 'max:8'],
             'campaign_attachments.*' => [
