@@ -98,6 +98,62 @@ test('newsletter campaign can target a random number of contacts', function () {
     ]);
 });
 
+test('newsletter campaign can target contacts by sent-email threshold', function () {
+    Storage::fake('local');
+    Bus::fake();
+    $csrfToken = 'test-token';
+
+    $user = User::factory()->create();
+
+    $neverSentContact = NewsletterContact::query()->create([
+        'name' => 'Never Sent Contact',
+        'email' => 'never-sent@example.com',
+    ]);
+
+    $singleSentContact = NewsletterContact::query()->create([
+        'name' => 'Single Sent Contact',
+        'email' => 'single-sent@example.com',
+    ]);
+
+    $frequentContact = NewsletterContact::query()->create([
+        'name' => 'Frequent Contact',
+        'email' => 'frequent@example.com',
+    ]);
+
+    NewsletterContact::query()->whereKey($singleSentContact->id)->update(['sent_emails_count' => 1]);
+    NewsletterContact::query()->whereKey($frequentContact->id)->update(['sent_emails_count' => 3]);
+
+    config()->set('mail.newsletter_send_batch_size', 10);
+    config()->set('mail.newsletter_send_daily_limit', 4000);
+
+    $response = $this->actingAs($user)
+        ->withSession(['_token' => $csrfToken])
+        ->post(route('admin.newsletters.send'), [
+            '_token' => $csrfToken,
+            'campaign_template' => 'informational',
+            'campaign_title' => 'Threshold Update',
+            'campaign_body' => 'Hello filtered contacts',
+            'campaign_max_sent_emails_count' => 1,
+        ]);
+
+    $response
+        ->assertRedirect(route('admin.newsletters', absolute: false))
+        ->assertSessionHas('status', fn (string $status): bool => str_contains($status, 'Sent-email filter included contacts with 1 or fewer prior sends (2 eligible of 3 total).'));
+
+    $campaignRun = NewsletterCampaignRun::query()->first();
+
+    expect($campaignRun)->not()->toBeNull();
+    expect($campaignRun?->queued_recipients)->toBe(2);
+    expect($campaignRun?->batch_count)->toBe(1);
+    expect((int) $neverSentContact->fresh()->sent_emails_count)->toBe(0);
+    expect((int) $singleSentContact->fresh()->sent_emails_count)->toBe(1);
+    expect((int) $frequentContact->fresh()->sent_emails_count)->toBe(3);
+
+    Bus::assertChained([
+        SendNewsletterCampaignBatchJob::class,
+    ]);
+});
+
 test('newsletter campaigns status panel shows recent run', function () {
     $user = User::factory()->create();
 

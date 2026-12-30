@@ -62,7 +62,8 @@ To ensure local design and feature work never affects production services:
 - The app includes a local safety guard (`LOCAL_SAFETY_CHECK=true`) that blocks startup if those values look non-local.
 - Configure Mailtrap credentials for local email delivery (`MAIL_MAILER=mailtrap`, `MAILTRAP_HOST`, `MAILTRAP_PORT`, `MAILTRAP_USERNAME`, `MAILTRAP_PASSWORD`).
 - Newsletter sends are rate-limited with `NEWSLETTER_SEND_BATCH_SIZE`, `NEWSLETTER_SEND_BATCH_DELAY_US`, and `NEWSLETTER_SEND_DAILY_LIMIT` (defaults: 10, 2000000, and 4000).
-- Newsletter campaigns are queued in the background. Keep a queue worker running (`php artisan queue:work`) so queued sends are processed.
+- Newsletter campaigns are queued in the background. The app attempts to auto-start a worker per campaign (`queue:work --stop-when-empty`). You can control this with `NEWSLETTER_AUTO_START_QUEUE_WORKER`, `NEWSLETTER_AUTO_START_QUEUE_NAME`, and `NEWSLETTER_AUTO_START_QUEUE_WORKER_MAX_TIME_SECONDS`.
+- The Newsletter admin "Send Mass Email" panel supports optional recipient targeting by random count and by max prior send count (for example, `0` targets never-sent contacts).
 - The Newsletter admin "Send Mass Email" panel includes a manual "Send Test Email" action for one-off preview sends to any email address.
 - The Newsletter admin page includes a "Campaign Queue Status" panel with queued/running/completed/halted run history and send progress.
 - Never run deployment or production sync commands from this project directory unless intended.

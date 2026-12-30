@@ -175,6 +175,22 @@
                 </div>
 
                 <div class="sm:col-span-2">
+                    <x-input-label for="campaign_max_sent_emails_count" :value="__('Max Prior Sends Per Contact (Optional)')" />
+                    <x-text-input
+                        id="campaign_max_sent_emails_count"
+                        name="campaign_max_sent_emails_count"
+                        type="number"
+                        min="0"
+                        max="100000"
+                        class="mt-1 block w-full"
+                        :value="old('campaign_max_sent_emails_count')"
+                        placeholder="Leave blank to include all contacts"
+                    />
+                    <x-input-error class="mt-2" :messages="$errors->get('campaign_max_sent_emails_count')" />
+                    <p class="mt-2 text-xs text-slate-500">Only contacts with this many sent emails or fewer are eligible. Use 0 to target contacts that have never been sent an email.</p>
+                </div>
+
+                <div class="sm:col-span-2">
                     <x-input-label for="campaign_embedded_image" :value="__('Embedded Image (Optional, In Email Body)')" />
                     <input id="campaign_embedded_image" name="campaign_embedded_image" type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/bmp,image/avif" class="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm shadow-sm focus:border-slate-500 focus:outline-none focus:ring-slate-500" />
                     <x-input-error class="mt-2" :messages="$errors->get('campaign_embedded_image')" />

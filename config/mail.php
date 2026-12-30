@@ -11,6 +11,9 @@ return [
     'newsletter_send_batch_delay_us' => (int) env('NEWSLETTER_SEND_BATCH_DELAY_US', 2000000),
     'newsletter_send_delay_us' => (int) env('NEWSLETTER_SEND_DELAY_US', 750000),
     'newsletter_send_daily_limit' => (int) env('NEWSLETTER_SEND_DAILY_LIMIT', 4000),
+    'newsletter_auto_start_queue_worker' => (bool) env('NEWSLETTER_AUTO_START_QUEUE_WORKER', true),
+    'newsletter_auto_start_queue_name' => (string) env('NEWSLETTER_AUTO_START_QUEUE_NAME', 'default'),
+    'newsletter_auto_start_queue_worker_max_time_seconds' => (int) env('NEWSLETTER_AUTO_START_QUEUE_WORKER_MAX_TIME_SECONDS', 900),
 
     /*
     |--------------------------------------------------------------------------

@@ -25,6 +25,7 @@ use Illuminate\Validation\Rule;
 use Illuminate\View\View;
 use Shuchkin\SimpleXLS;
 use Shuchkin\SimpleXLSX;
+use Symfony\Component\Process\Process;
 use Throwable;
 
 class AdminSettingsController extends Controller
@@ -558,10 +559,33 @@ class AdminSettingsController extends Controller
             $randomRecipientTarget = isset($validated['campaign_random_recipient_count'])
                 ? (int) $validated['campaign_random_recipient_count']
                 : null;
+            $maxSentEmailsCount = isset($validated['campaign_max_sent_emails_count'])
+                ? (int) $validated['campaign_max_sent_emails_count']
+                : null;
+            $isSentCountFilterApplied = $maxSentEmailsCount !== null;
             $isRandomRecipientSelection = $randomRecipientTarget !== null;
+
+            $recipientPoolQuery = NewsletterContact::query();
+
+            if ($isSentCountFilterApplied) {
+                $recipientPoolQuery->where('sent_emails_count', '<=', $maxSentEmailsCount);
+            }
+
+            $recipientPoolCount = (clone $recipientPoolQuery)->count();
+
+            if ($recipientPoolCount === 0) {
+                $statusMessage = $isSentCountFilterApplied
+                    ? 'No newsletter contacts matched the sent-email filter. Increase the max sent-emails value or clear the filter.'
+                    : 'No newsletter contacts found. Add contacts before sending an email.';
+
+                return redirect()
+                    ->route('admin.newsletters')
+                    ->with('status', $statusMessage);
+            }
+
             $requestedRecipients = $isRandomRecipientSelection
-                ? min($totalContacts, max(1, $randomRecipientTarget))
-                : $totalContacts;
+                ? min($recipientPoolCount, max(1, $randomRecipientTarget))
+                : $recipientPoolCount;
             $quotaReservation = NewsletterDailyQuota::reserveQueuedForToday($today, $dailyLimit, $requestedRecipients);
             $reservedDailyQuota = $quotaReservation['reserved'];
 
@@ -571,7 +595,7 @@ class AdminSettingsController extends Controller
                     ->with('status', "Daily send limit reached ({$dailyLimit}/{$dailyLimit}). Try again tomorrow.");
             }
 
-            $recipientIdsQuery = NewsletterContact::query();
+            $recipientIdsQuery = clone $recipientPoolQuery;
 
             if ($isRandomRecipientSelection) {
                 $recipientIdsQuery->inRandomOrder();
@@ -595,9 +619,13 @@ class AdminSettingsController extends Controller
             }
 
             if ($recipientsToAttempt === 0) {
+                $statusMessage = $isSentCountFilterApplied
+                    ? 'No newsletter contacts matched the sent-email filter. Increase the max sent-emails value or clear the filter.'
+                    : 'No newsletter contacts found. Add contacts before sending an email.';
+
                 return redirect()
                     ->route('admin.newsletters')
-                    ->with('status', 'No newsletter contacts found. Add contacts before sending an email.');
+                    ->with('status', $statusMessage);
             }
 
             $attachments = $this->extractNewsletterAttachments($request);
@@ -700,6 +728,7 @@ class AdminSettingsController extends Controller
             }
 
             Bus::chain($jobs)->dispatch();
+            $queueWorkerAutoStarted = $this->startNewsletterQueueWorker();
 
             $statusMessage = "Mass email campaign queued in the background for {$recipientsToAttempt} contacts across {$batchCount} batches.";
 
@@ -710,13 +739,19 @@ class AdminSettingsController extends Controller
                 } else {
                     $statusMessage .= " Random recipient mode selected {$recipientsToAttempt} contacts.";
                 }
-            } elseif ($recipientsToAttempt < $totalContacts) {
-                $deferredCount = $totalContacts - $recipientsToAttempt;
+            } elseif ($recipientsToAttempt < $recipientPoolCount) {
+                $deferredCount = $recipientPoolCount - $recipientsToAttempt;
                 $statusMessage .= " Daily limit capped this run at {$recipientsToAttempt} contacts. {$deferredCount} contacts were not queued.";
             }
 
+            if ($isSentCountFilterApplied) {
+                $statusMessage .= " Sent-email filter included contacts with {$maxSentEmailsCount} or fewer prior sends ({$recipientPoolCount} eligible of {$totalContacts} total).";
+            }
+
             $statusMessage .= " Daily limit reservation: {$quotaReservation['queued_after']}/{$dailyLimit}.";
-            $statusMessage .= ' Keep a queue worker running to process sends (php artisan queue:work).';
+            $statusMessage .= $queueWorkerAutoStarted
+                ? ' A queue worker was auto-started for this campaign.'
+                : ' Keep a queue worker running to process sends (php artisan queue:work).';
 
             return redirect()
                 ->route('admin.newsletters')
@@ -1235,6 +1270,7 @@ class AdminSettingsController extends Controller
             'campaign_title' => ['required', 'string', 'max:150'],
             'campaign_body' => ['required', 'string', 'max:10000'],
             'campaign_random_recipient_count' => ['nullable', 'integer', 'min:1', 'max:100000'],
+            'campaign_max_sent_emails_count' => ['nullable', 'integer', 'min:0', 'max:100000'],
             'campaign_embedded_image' => ['nullable', 'file', 'max:10240', 'mimes:jpg,jpeg,png,gif,webp,bmp,avif'],
             'campaign_attachments' => ['nullable', 'array', 'max:8'],
             'campaign_attachments.*' => [
@@ -1326,6 +1362,49 @@ class AdminSettingsController extends Controller
                 ]);
             }
         });
+    }
+
+    private function startNewsletterQueueWorker(): bool
+    {
+        if (! (bool) config('mail.newsletter_auto_start_queue_worker', true)) {
+        return false;
+        }
+
+        if (app()->runningUnitTests()) {
+        return false;
+        }
+
+        try {
+        $queueConnection = trim((string) config('queue.default', ''));
+
+        if ($queueConnection === 'sync') {
+            return false;
+        }
+
+        $queueName = trim((string) config('mail.newsletter_auto_start_queue_name', 'default'));
+        $maxRuntimeSeconds = max(60, min(3600, (int) config('mail.newsletter_auto_start_queue_worker_max_time_seconds', 900)));
+        $command = array_filter([
+            PHP_BINARY,
+            base_path('artisan'),
+            'queue:work',
+            $queueConnection !== '' ? $queueConnection : null,
+            '--stop-when-empty',
+            '--sleep=1',
+            '--tries=3',
+            '--max-time=' . $maxRuntimeSeconds,
+            $queueName !== '' ? '--queue=' . $queueName : null,
+        ]);
+
+        $process = new Process(array_values($command), base_path());
+        $process->disableOutput();
+        $process->start();
+
+        return true;
+        } catch (Throwable $exception) {
+        report($exception);
+
+        return false;
+        }
     }
 
     private function getNewsletterDeliverabilityFailureReason(string $email, bool &$inconclusive = false): ?string
